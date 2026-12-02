@@ -33,4 +33,30 @@ describe("buildMessages", () => {
     assert.equal(messages[2].role, "user");
     assert.equal(messages[2].content, "nuevo");
   });
+
+  it("inyecta la identidad del Heart y el resumen del chat en el prompt de sistema", () => {
+    const messages = buildMessages(
+      [],
+      "hola",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "IDENTIDAD DEL HEART ACTIVO:\nActúa como el Heart \"Analista\".",
+      "El usuario pidió comparar dos proveedores.",
+    );
+    const system = messages[0].content as string;
+    assert.match(system, /IDENTIDAD DEL HEART ACTIVO/);
+    assert.match(system, /Analista/);
+    assert.match(system, /RESUMEN DE LA CONVERSACIÓN ANTERIOR/);
+    assert.match(system, /comparar dos proveedores/);
+  });
+
+  it("no agrega secciones de memoria cuando no hay Heart ni resumen", () => {
+    const messages = buildMessages([], "hola");
+    const system = messages[0].content as string;
+    assert.doesNotMatch(system, /IDENTIDAD DEL HEART ACTIVO/);
+    assert.doesNotMatch(system, /RESUMEN DE LA CONVERSACIÓN ANTERIOR/);
+  });
 });

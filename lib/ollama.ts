@@ -102,10 +102,48 @@ function normalizeKeepAlive(value: string | number | undefined): string | number
   return Number.isFinite(numeric) ? numeric : trimmed;
 }
 
-function chatOptions(model: string, options?: ChatOptions): {
+type OllamaDbDefaults = {
+  num_ctx?: number;
+  num_predict?: number;
+  temperature?: number;
+};
+
+/**
+ * Valores por defecto de Ollama configurados desde el panel de administración
+ * (`config` en BD): `ollama_context_length`, `ollama_num_predict`,
+ * `ollama_temperature`. Fail-soft: si no hay BD o no hay clave, no aporta nada.
+ */
+async function getOllamaDbDefaults(): Promise<OllamaDbDefaults> {
+  // Sin DATABASE_URL no hay configuración que leer (tests, build sin BD).
+  if (!process.env.DATABASE_URL) return {};
+  try {
+    const { getConfig } = await import("@/lib/db");
+    const [ctxRaw, predictRaw, tempRaw] = await Promise.all([
+      getConfig("ollama_context_length"),
+      getConfig("ollama_num_predict"),
+      getConfig("ollama_temperature"),
+    ]);
+    const num = (value: string | null, allowNonPositive = false): number | undefined => {
+      if (value === null || value.trim() === "") return undefined;
+      const parsed = Number(value);
+      if (!Number.isFinite(parsed)) return undefined;
+      if (!allowNonPositive && parsed <= 0) return undefined;
+      return parsed;
+    };
+    return {
+      num_ctx: num(ctxRaw),
+      num_predict: num(predictRaw, true),
+      temperature: num(tempRaw, true),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function chatOptions(model: string, options?: ChatOptions): Promise<{
   bodyOptions: Record<string, unknown>;
   keepAlive?: string | number;
-} {
+}> {
   const input = options || {};
   const {
     max_tokens,
@@ -120,13 +158,21 @@ function chatOptions(model: string, options?: ChatOptions): {
   } = input;
   delete rest.onDone;
   const bodyOptions: Record<string, unknown> = { ...rest };
-  const defaultContext = model === getAgentModel()
+
+  // Precedencia: opción explícita de la llamada > config del panel (BD) > env > por defecto.
+  const dbDefaults = await getOllamaDbDefaults();
+
+  const envContext = model === getAgentModel()
     ? numberSetting(env.OLLAMA_AGENT_CONTEXT_LENGTH, 49152)
     : numberSetting(env.OLLAMA_CHAT_CONTEXT_LENGTH || env.OLLAMA_CONTEXT_LENGTH, 32768);
-  const defaultPredict = numberSetting(env.OLLAMA_NUM_PREDICT, 4096);
+  const defaultContext = dbDefaults.num_ctx ?? envContext;
+  const defaultPredict = dbDefaults.num_predict ?? numberSetting(env.OLLAMA_NUM_PREDICT, 4096);
+
   bodyOptions.num_ctx = num_ctx ?? defaultContext;
   bodyOptions.num_predict = max_tokens ?? num_predict ?? defaultPredict;
+
   if (temperature !== undefined) bodyOptions.temperature = temperature;
+  else if (dbDefaults.temperature !== undefined) bodyOptions.temperature = dbDefaults.temperature;
   else if (env.OLLAMA_TEMPERATURE) bodyOptions.temperature = numberSetting(env.OLLAMA_TEMPERATURE, 0.3);
 
   return {
@@ -259,7 +305,7 @@ export async function ollamaChat(
   const settings = options ? { ...options } : {};
   const requestSignal = settings.signal;
   delete settings.signal;
-  const configured = chatOptions(model, settings);
+  const configured = await chatOptions(model, settings);
   const response = await fetch(`${baseUrl()}/api/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -288,7 +334,7 @@ export async function* ollamaChatStream(
   const settings = options ? { ...options } : {};
   const requestSignal = settings.signal;
   delete settings.signal;
-  const configured = chatOptions(model, settings);
+  const configured = await chatOptions(model, settings);
 
   const idleMs =
     options?.idleTimeoutMs ??

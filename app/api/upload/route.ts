@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { extractText } from "@/lib/file-processor";
 import { getUserIdFromRequest } from "@/lib/auth";
 import { getChatById } from "@/lib/db";
+import { getNumberConfig } from "@/lib/runtime-config";
 import { getProjectById } from "@/lib/projects";
 import { indexDocument } from "@/lib/rag";
 
@@ -16,7 +17,15 @@ export async function POST(req: Request) {
     const files = form.getAll("files") as File[];
     const chatId = (form.get("chatId") as string) || null;
     const projectId = (form.get("projectId") as string) || null;
-    const maxBytes = Math.max(1, Number(process.env.MAX_UPLOAD_MB || "20")) * 1024 * 1024;
+    // Límite de tamaño de archivo: `max_file_size_mb` (panel admin) >
+    // `MAX_UPLOAD_MB` (env) > 20 MB por defecto.
+    const envMaxMb = Number(process.env.MAX_UPLOAD_MB || "20");
+    const maxMb = await getNumberConfig(
+      "max_file_size_mb",
+      Number.isFinite(envMaxMb) && envMaxMb > 0 ? envMaxMb : 20,
+      { min: 1 },
+    );
+    const maxBytes = maxMb * 1024 * 1024;
 
     if (chatId) {
       const chat = await getChatById(chatId);

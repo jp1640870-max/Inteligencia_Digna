@@ -168,6 +168,7 @@ function normalizeChat(row: DbRow): ChatRow {
     user_id: textValue(row.user_id),
     title: textValue(row.title),
     heart_id: nullableTextValue(row.heart_id),
+    summary: textValue(row.summary),
     created_at: textValue(row.created_at),
     updated_at: textValue(row.updated_at),
   } as ChatRow;
@@ -505,7 +506,9 @@ export async function updateUserGoogleId(
   );
 }
 
-export async function getChatsByUser(userId: string): Promise<Array<{ id: string; title: string; messages: Msg[] }>> {
+export async function getChatsByUser(
+  userId: string,
+): Promise<Array<{ id: string; title: string; heart_id: string | null; messages: Msg[] }>> {
   const result = await query(
     "SELECT * FROM chats WHERE user_id = $1 ORDER BY updated_at DESC",
     [userId],
@@ -514,14 +517,26 @@ export async function getChatsByUser(userId: string): Promise<Array<{ id: string
   return Promise.all(
     rows.map(async (rawRow) => {
       const row = normalizeChat(rawRow);
-      return { id: row.id, title: row.title, messages: await getMessagesByChat(row.id) };
+      return {
+        id: row.id,
+        title: row.title,
+        heart_id: row.heart_id,
+        messages: await getMessagesByChat(row.id),
+      };
     }),
   );
 }
 
 export async function getChatById(
   chatId: string,
-): Promise<{ id: string; user_id: string; title: string; messages: Msg[] } | null> {
+): Promise<{
+  id: string;
+  user_id: string;
+  title: string;
+  heart_id: string | null;
+  summary: string;
+  messages: Msg[];
+} | null> {
   const result = await query("SELECT * FROM chats WHERE id = $1 LIMIT 1", [chatId]);
   const rawRow = result.rows[0] as DbRow | undefined;
   if (!rawRow) return null;
@@ -530,12 +545,53 @@ export async function getChatById(
     id: chat.id,
     user_id: chat.user_id,
     title: chat.title,
+    heart_id: chat.heart_id,
+    summary: chat.summary,
     messages: await getMessagesByChat(chat.id),
   };
 }
 
-export async function createChat(id: string, userId: string, title: string): Promise<void> {
-  await query("INSERT INTO chats (id, user_id, title) VALUES ($1, $2, $3)", [id, userId, title]);
+/** Total de chats de un usuario, usado por `max_chats_per_user`. */
+export async function countChatsByUser(userId: string): Promise<number> {
+  const result = await query(
+    "SELECT COUNT(*)::int AS total FROM chats WHERE user_id = $1",
+    [userId],
+  );
+  const row = result.rows[0] as DbRow | undefined;
+  return row ? numberValue(row.total) : 0;
+}
+
+export async function createChat(
+  id: string,
+  userId: string,
+  title: string,
+  heartId?: string | null,
+): Promise<void> {
+  await query(
+    "INSERT INTO chats (id, user_id, title, heart_id) VALUES ($1, $2, $3, $4)",
+    [id, userId, title, heartId || null],
+  );
+}
+
+/** Cambia el Heart activo de un chat (o lo quita con `null`). */
+export async function updateChatHeart(
+  id: string,
+  userId: string,
+  heartId: string | null,
+): Promise<boolean> {
+  const result = await query(
+    "UPDATE chats SET heart_id = $1, updated_at = NOW() WHERE id = $2 AND user_id = $3",
+    [heartId, id, userId],
+  );
+  return (result.rowCount ?? 0) > 0;
+}
+
+/** Guarda el resumen acumulado de la conversación. */
+export async function setChatSummary(id: string, summary: string): Promise<void> {
+  await query("UPDATE chats SET summary = $1, updated_at = NOW() WHERE id = $2", [
+    summary,
+    id,
+  ]);
 }
 
 export async function updateChatTitle(id: string, userId: string, title: string): Promise<boolean> {

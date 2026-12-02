@@ -6,7 +6,17 @@ import { ollamaChatStream, getChatModel } from "@/lib/ollama";
 import { buildMessages } from "@/lib/prompt-builder";
 import { getAuthUserFromRequest } from "@/lib/auth";
 import { retrieveKb, formatKbContext, toKbSources } from "@/lib/kb";
-import type { KbSource } from "@/types";
+import {
+  formatHeartContext,
+  readHeartForUser,
+  readHeartMemory,
+} from "@/lib/hearts";
+import {
+  isFeatureEnabled,
+  refreshChatSummary,
+  rememberHeartExchange,
+} from "@/lib/chat-memory";
+import type { Agent, KbSource } from "@/types";
 
 
 export async function POST(req: Request) {
@@ -39,14 +49,37 @@ export async function POST(req: Request) {
 
     const remainingMessages = await getMessagesByChat(chatId);
     const model = getChatModel();
+    const lastUserText =
+      [...remainingMessages].reverse().find((m) => m.role === "user")?.text || "";
+
+    let selectedHeart: Agent | null = null;
+    if (chat.heart_id) {
+      selectedHeart = await readHeartForUser(chat.heart_id, userId);
+    }
+
+    const summaryEnabled = await isFeatureEnabled("chat_summary_enabled");
+    const chatSummary = summaryEnabled ? chat.summary : "";
+
+    let heartMemory = "";
+    if (
+      selectedHeart &&
+      selectedHeart.user_id === userId &&
+      (await isFeatureEnabled("heart_memory_enabled"))
+    ) {
+      try {
+        heartMemory = await readHeartMemory(selectedHeart.id);
+      } catch {}
+    }
+    const heartContext = selectedHeart
+      ? formatHeartContext(selectedHeart, heartMemory)
+      : undefined;
 
     // --- KB retrieval para regeneración ---
     let kbContext = "";
     let kbSources: KbSource[] = [];
     try {
-      const lastUserMsg = [...remainingMessages].reverse().find((m) => m.role === "user");
-      if (lastUserMsg?.text) {
-        const kbHits = await retrieveKb(lastUserMsg.text, user);
+      if (lastUserText) {
+        const kbHits = await retrieveKb(lastUserText, user);
         if (kbHits.length > 0) {
           kbContext = formatKbContext(kbHits);
           kbSources = toKbSources(kbHits);
@@ -54,17 +87,31 @@ export async function POST(req: Request) {
       }
     } catch {}
 
-    const chatMessages = buildMessages(remainingMessages, undefined, undefined, undefined, undefined, undefined, kbContext || undefined);
+    const chatMessages = buildMessages(
+      remainingMessages,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      kbContext || undefined,
+      heartContext,
+      chatSummary || undefined,
+    );
 
     const encoder = new TextEncoder();
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
 
     let fullReply = "";
+    const streamOptions = {
+      ...(selectedHeart ? { temperature: selectedHeart.temperature } : {}),
+      signal: req.signal,
+    };
 
     const streamOllama = async () => {
       try {
-        const generator = ollamaChatStream(model, chatMessages, { signal: req.signal });
+        const generator = ollamaChatStream(model, chatMessages, streamOptions);
         for await (const chunk of generator) {
           fullReply += chunk;
           await writer.write(encoder.encode(chunk));
@@ -79,7 +126,7 @@ export async function POST(req: Request) {
         } else {
           try {
             fullReply = "";
-            const retryGen = ollamaChatStream(model, chatMessages, { signal: req.signal });
+            const retryGen = ollamaChatStream(model, chatMessages, streamOptions);
             for await (const chunk of retryGen) {
               fullReply += chunk;
               await writer.write(encoder.encode(chunk));
@@ -95,10 +142,26 @@ export async function POST(req: Request) {
           }
         }
       } finally {
+        try { await writer.close(); } catch {}
         if (fullReply && fullReply !== "No se pudo responder.") {
           await addMessage(chatId, "assistant", fullReply, undefined, undefined, kbSources);
+          await refreshChatSummary({
+            chatId,
+            previousSummary: chat.summary,
+            messages: [
+              ...remainingMessages,
+              { role: "user", text: lastUserText },
+              { role: "ai", text: fullReply },
+            ],
+            model,
+          });
+          await rememberHeartExchange({
+            heart: selectedHeart,
+            userId,
+            userMessage: lastUserText,
+            assistantReply: fullReply,
+          });
         }
-        try { await writer.close(); } catch {}
       }
     };
 

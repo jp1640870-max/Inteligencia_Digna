@@ -128,3 +128,30 @@ export function checkRateLimit(key: string, limit?: number, windowMs?: number) {
     },
   };
 }
+
+/**
+ * Variante async que lee el límite desde la tabla `config` del panel de
+ * administración (`rate_limit_per_minute` por defecto). Fail-soft: si no hay
+ * BD o la clave no existe / no es válida, usa `fallback`.
+ */
+export async function checkRateLimitFromConfig(
+  key: string,
+  opts?: { configKey?: string; fallback?: number; windowMs?: number },
+): Promise<ReturnType<typeof checkRateLimit>> {
+  const configKey = opts?.configKey ?? "rate_limit_per_minute";
+  const fallback = opts?.fallback ?? DEFAULT_LIMIT;
+  let limit = fallback;
+
+  if (process.env.DATABASE_URL) {
+    try {
+      const { getConfig } = await import("@/lib/db");
+      const raw = await getConfig(configKey);
+      const parsed = raw ? parseInt(raw, 10) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) limit = parsed;
+    } catch {
+      /* fail-soft */
+    }
+  }
+
+  return checkRateLimit(key, limit, opts?.windowMs);
+}

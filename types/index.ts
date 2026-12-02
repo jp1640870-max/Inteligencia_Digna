@@ -172,6 +172,8 @@ export type Chat = {
   id: string;
   title: string;
   messages: Msg[];
+  /** Heart activo en el chat, si el usuario eligió uno. */
+  heart_id?: string | null;
   created_at?: string;
   updated_at?: string;
 };
@@ -609,6 +611,8 @@ export type ChatRow = {
   user_id: string;
   title: string;
   heart_id: string | null;
+  /** Resumen acumulado de la conversación (memoria del chat). */
+  summary: string;
   created_at: string;
   updated_at: string;
 };

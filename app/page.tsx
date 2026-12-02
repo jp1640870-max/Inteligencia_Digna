@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef } from "react";
 import Image from "next/image";
-import { ArrowDown, Search } from "lucide-react";
+import { ArrowDown, Heart, Search } from "lucide-react";
 import Sidebar from "./components/Sidebar";
 import ViewSwitcher from "./components/ViewSwitcher";
 import ChatMessage from "./components/ChatMessage";
@@ -18,6 +18,7 @@ import { messageKey } from "@/lib/message-key";
 import { useProjectStore } from "@/lib/stores/project-store";
 import { useUIStore } from "@/lib/stores/ui-store";
 import { useAuthStore } from "@/lib/stores/auth-store";
+import { useAgentsStore } from "@/lib/stores/agents-store";
 import AnnouncementBanner from "./components/announcements/AnnouncementBanner";
 
 const SUGGESTIONS = [
@@ -36,6 +37,8 @@ export default function Home() {
   const files = useChatStore((s) => s.files);
   const imageMode = useChatStore((s) => s.imageMode);
   const parentImageId = useChatStore((s) => s.parentImageId);
+  const heartId = useChatStore((s) => s.heartId);
+  const setHeartId = useChatStore((s) => s.setHeartId);
   const isEditMode = useChatStore((s) => s.isEditMode);
   const editInstruction = useChatStore((s) => s.editInstruction);
   const editLoading = useChatStore((s) => s.editLoading);
@@ -68,6 +71,9 @@ export default function Home() {
   const currentProjectId = useProjectStore((s) => s.currentProjectId);
   const loadProjects = useProjectStore((s) => s.loadProjects);
 
+  const agents = useAgentsStore((s) => s.agents);
+  const loadAgents = useAgentsStore((s) => s.loadAgents);
+
   const darkMode = useUIStore((s) => s.darkMode);
   const view = useUIStore((s) => s.view);
   const setView = useUIStore((s) => s.setView);
@@ -84,6 +90,7 @@ export default function Home() {
     loadChats();
     loadProjects();
     loadUser();
+    void loadAgents();
 
     const params = new URLSearchParams(window.location.search);
     const projectId = params.get("projectId");
@@ -93,7 +100,7 @@ export default function Home() {
     if (params.get("view") === "library") {
       setView({ type: "library" });
     }
-  }, [loadChats, loadProjects, loadUser, setView]);
+  }, [loadChats, loadProjects, loadUser, loadAgents, setView]);
 
   // ─── Auto-scroll ───
   const handleScroll = useCallback(() => {
@@ -212,6 +219,29 @@ export default function Home() {
       {/* ─── Chat View ─── */}
       {view.type === "chat" && (
         <div className="chat-view">
+          {agents.length > 0 && (
+            <div className="chat-heart-bar">
+              <label className="chat-heart-bar-label" htmlFor="chat-heart-select">
+                <Heart size={13} aria-hidden="true" />
+                Heart
+              </label>
+              <select
+                id="chat-heart-select"
+                value={heartId ?? ""}
+                onChange={(event) => setHeartId(event.target.value || null)}
+                title="Identidad y memoria del asistente para este chat"
+              >
+                <option value="">Sin Heart</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                    {agent.is_preset ? " (preset)" : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <AnnouncementBanner />
 
           <div ref={scrollRef} onScroll={handleScroll} className="chat-scroll">

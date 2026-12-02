@@ -4,16 +4,35 @@ import { NextResponse } from "next/server";
 import {
   getChatsByUser,
   getChatById,
+  countChatsByUser,
   createChat,
   addMessage,
   deleteChat,
   updateChatTitle,
   updateMessageContent,
+  updateChatHeart,
   truncateMessagesToCount,
   getLatestPartialDocumentForChat,
 } from "@/lib/db";
-import { ollamaChat, ollamaChatStream, getChatModel, type InferenceMessage } from "@/lib/ollama";
+import { getNumberConfig } from "@/lib/runtime-config";
+import {
+  ollamaChat,
+  ollamaChatStream,
+  getChatModel,
+  type ChatOptions,
+  type InferenceMessage,
+} from "@/lib/ollama";
 import { buildMessages } from "@/lib/prompt-builder";
+import {
+  formatHeartContext,
+  readHeartForUser,
+  readHeartMemory,
+} from "@/lib/hearts";
+import {
+  isFeatureEnabled,
+  refreshChatSummary,
+  rememberHeartExchange,
+} from "@/lib/chat-memory";
 import { getAuthUserFromRequest, getUserIdFromRequest } from "@/lib/auth";
 import { getProjectById, syncProjectChatTitle } from "@/lib/projects";
 import { generateDocument } from "@/lib/document-generator";
@@ -39,7 +58,7 @@ import { searchWeb, formatSearchResults, shouldAutoSearch } from "@/lib/web-sear
 import { retrieveRelevantChunks, formatRagContext } from "@/lib/rag";
 import { retrieveKb, formatKbContext, toKbSources } from "@/lib/kb";
 import { log, childLogger } from "@/lib/logger";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimitFromConfig } from "@/lib/rate-limit";
 import {
   detectImageIntent,
   type ImageIntentResult,
@@ -57,6 +76,7 @@ import {
 } from "@/lib/images/repository";
 import type { ImageReferenceInput } from "@/types";
 import type {
+  Agent,
   DocGenStructure,
   DocGenFormat,
   EditResult,
@@ -67,7 +87,8 @@ import type {
   KbSource,
 } from "@/types";
 
-
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function extractJson(text: string): string {
   const jsonMatch = text.match(/\{[\s\S]*\}/);
@@ -423,6 +444,8 @@ async function doStream(
   kbSources?: KbSource[],
   webSources?: SearchResult[],
   signal?: AbortSignal,
+  options?: ChatOptions,
+  onComplete?: (reply: string) => Promise<void>,
 ): Promise<void> {
   let fullReply = "";
   const startTime = Date.now();
@@ -430,7 +453,7 @@ async function doStream(
 
   try {
     console.log("🤖 Ollama streaming: modelo=", model, "| mensajes:", messages.length);
-    const generator = ollamaChatStream(model, messages, { signal });
+    const generator = ollamaChatStream(model, messages, { ...options, signal });
     for await (const chunk of generator) {
       if (cont === 0) console.log(`🤖 Primer chunk en ${Date.now() - startTime}ms: "${chunk.slice(0, 40)}..."`);
       cont++;
@@ -452,7 +475,7 @@ async function doStream(
       let retried = false;
       try {
         fullReply = "";
-        const retryGen = ollamaChatStream(model, messages, { signal });
+        const retryGen = ollamaChatStream(model, messages, { ...options, signal });
         let cont2 = 0;
         for await (const chunk of retryGen) {
           if (cont2 === 0) retried = true;
@@ -489,6 +512,9 @@ async function doStream(
     }
     onFullReply(fullReply);
     try { await writer.close(); } catch (ce) { console.log("⚡ Error al cerrar writer:", ce); }
+    if (onComplete) {
+      try { await onComplete(fullReply); } catch (e) { console.log("⚡ Error en memoria de chat:", e); }
+    }
   }
 }
 
@@ -512,7 +538,7 @@ export async function POST(req: Request) {
   }
 
   // ─── Rate limiting ───
-  const rateCheck = checkRateLimit(userId);
+  const rateCheck = await checkRateLimitFromConfig(userId);
   if (!rateCheck.allowed) {
     log.warn({ userId, ...rateCheck }, "Rate limit excedido en /api/chat");
     return NextResponse.json(
@@ -535,6 +561,22 @@ export async function POST(req: Request) {
     const forceImage = form.get("forceImage") === "1";
     const parentImageId = (form.get("parentImageId") as string) || undefined;
     const clientRequestId = (form.get("clientRequestId") as string) || undefined;
+
+    // `heartId` ausente significa "no tocar el Heart del chat"; cadena vacía
+    // significa "quitar el Heart". El cliente siempre manda el campo.
+    const rawHeartId = form.get("heartId");
+    const requestedHeartId =
+      typeof rawHeartId === "string" ? rawHeartId.trim() : null;
+    let requestedHeart: Agent | null = null;
+    if (requestedHeartId) {
+      if (!UUID_RE.test(requestedHeartId)) {
+        return NextResponse.json({ error: "Heart inválido" }, { status: 400 });
+      }
+      requestedHeart = await readHeartForUser(requestedHeartId, userId);
+      if (!requestedHeart) {
+        return NextResponse.json({ error: "Heart no encontrado" }, { status: 400 });
+      }
+    }
     const requestedWidth = Number(form.get("width")) || undefined;
     const requestedHeight = Number(form.get("height")) || undefined;
     const images: string[] = [];
@@ -567,11 +609,30 @@ export async function POST(req: Request) {
     } else {
       chat = await getChatById(chatId);
       if (!chat) {
-        await createChat(chatId, userId, message.slice(0, 30));
+        // Límite de chats por usuario (`max_chats_per_user`). 0 = sin límite.
+        const maxChats = await getNumberConfig("max_chats_per_user", 0, { min: 0 });
+        if (maxChats > 0 && (await countChatsByUser(userId)) >= maxChats) {
+          return NextResponse.json(
+            { error: `Has alcanzado el límite de ${maxChats} chats. Borra alguno para crear otro.` },
+            { status: 403 },
+          );
+        }
+        await createChat(chatId, userId, message.slice(0, 30), requestedHeart?.id ?? null);
         chat = await getChatById(chatId);
       } else if (chat.user_id !== userId) {
         return NextResponse.json({ error: "No autorizado" }, { status: 403 });
       }
+    }
+
+    let selectedHeart: Agent | null = requestedHeart;
+    if (chat && requestedHeartId !== null) {
+      const nextHeartId = requestedHeartId || null;
+      if (chat.heart_id !== nextHeartId) {
+        await updateChatHeart(chatId, userId, nextHeartId);
+        chat.heart_id = nextHeartId;
+      }
+    } else if (chat && !selectedHeart && chat.heart_id) {
+      selectedHeart = await readHeartForUser(chat.heart_id, userId);
     }
 
     const history = chat?.messages || [];
@@ -589,6 +650,26 @@ Instrucciones del proyecto:
 ${project.instructions}`;
       }
     }
+
+    // ─── Memoria del chat y del Heart ───
+    // La memoria de un Heart solo se inyecta a su dueño: un Heart público o
+    // preset puede usarlo otra cuenta, y su memoria no debe filtrarse.
+    const summaryEnabled = await isFeatureEnabled("chat_summary_enabled");
+    const chatSummary = summaryEnabled ? chat?.summary || "" : "";
+
+    let heartMemory = "";
+    if (
+      selectedHeart &&
+      selectedHeart.user_id === userId &&
+      (await isFeatureEnabled("heart_memory_enabled"))
+    ) {
+      try {
+        heartMemory = await readHeartMemory(selectedHeart.id);
+      } catch {}
+    }
+    const heartContext = selectedHeart
+      ? formatHeartContext(selectedHeart, heartMemory)
+      : undefined;
 
     // Idempotencia: si el navegador reintentó una petición cuya respuesta se
     // perdió, no se crea otro trabajo ni otro mensaje de usuario.
@@ -1032,6 +1113,8 @@ ${project.instructions}`;
         undefined,
         ragContext || undefined,
         kbContext || undefined,
+        heartContext,
+        chatSummary || undefined,
       );
       if (images.length > 0 && decisionMessages.length > 0) {
         decisionMessages[decisionMessages.length - 1].images = images;
@@ -1060,6 +1143,8 @@ ${project.instructions}`;
       searchSources.length > 0 ? formatSearchResults(searchSources) : undefined,
       ragContext || undefined,
       kbContext || undefined,
+      heartContext,
+      chatSummary || undefined,
     );
 
     if (images.length > 0 && chatMessages.length > 0) {
@@ -1081,6 +1166,26 @@ ${project.instructions}`;
       kbSources,
       searchSources,
       req.signal,
+      selectedHeart ? { temperature: selectedHeart.temperature } : undefined,
+      async (reply) => {
+        const summaryMessages = [
+          ...history,
+          { role: "user" as const, text: dbMessage },
+          { role: "ai" as const, text: reply },
+        ];
+        await refreshChatSummary({
+          chatId,
+          previousSummary: chat?.summary || "",
+          messages: summaryMessages,
+          model,
+        });
+        await rememberHeartExchange({
+          heart: selectedHeart,
+          userId,
+          userMessage: message,
+          assistantReply: reply,
+        });
+      },
     );
 
     // Wrap readable in an outer stream that appends sources at the end

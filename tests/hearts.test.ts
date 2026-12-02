@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   canEditHeart,
+  formatHeartContext,
   parseHeartTools,
   sanitizeHeartInput,
   toAgent,
@@ -114,5 +115,27 @@ describe("propiedad y visibilidad", () => {
     assert.equal(shared.is_owner, false);
     assert.equal(shared.is_preset, true);
     assert.equal(shared.is_public, true);
+  });
+});
+
+describe("formatHeartContext", () => {
+  it("incluye identidad, instrucciones y límites del Heart", () => {
+    const agent = toAgent(baseRow, "user-1");
+    const context = formatHeartContext(agent);
+
+    assert.match(context, /IDENTIDAD DEL HEART ACTIVO/);
+    assert.match(context, /Analista/);
+    assert.match(context, /Rol: Analista de datos/);
+    assert.match(context, /Instrucciones del Heart/);
+    assert.match(context, /No inventes cifras/);
+    assert.doesNotMatch(context, /MEMORIA DE CONVERSACIONES/);
+  });
+
+  it("añade la memoria solo cuando se proporciona", () => {
+    const agent = toAgent(baseRow, "user-1");
+    const context = formatHeartContext(agent, "El usuario prefiere tablas.");
+
+    assert.match(context, /MEMORIA DE CONVERSACIONES ANTERIORES/);
+    assert.match(context, /El usuario prefiere tablas/);
   });
 });

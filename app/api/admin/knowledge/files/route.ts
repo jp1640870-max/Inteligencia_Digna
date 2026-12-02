@@ -6,7 +6,7 @@ import { createHash } from "crypto";
 import {
   requireCapability,
 } from "@/lib/auth";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimitFromConfig } from "@/lib/rate-limit";
 import { visibleKbFiles } from "@/lib/kb-access";
 import {
   insertKbFile,
@@ -64,7 +64,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "No autorizado" }, { status });
   }
 
-  const rateCheck = checkRateLimit(`kb-upload:${user.id}`);
+  const rateCheck = await checkRateLimitFromConfig(`kb-upload:${user.id}`);
   if (!rateCheck.allowed) {
     return NextResponse.json(
       { error: "Demasiadas subidas. Intenta de nuevo en unos segundos." },

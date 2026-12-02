@@ -86,6 +86,9 @@ interface ChatState {
   // Auto-scroll
   autoScroll: boolean;
 
+  // Heart activo para el chat actual (null = sin Heart)
+  heartId: string | null;
+
   // Actions — chat CRUD
   loadChats: () => Promise<void>;
   newChat: (currentProjectId?: string | null) => void;
@@ -107,6 +110,7 @@ interface ChatState {
   setLoading: (v: boolean) => void;
   setSearching: (v: boolean) => void;
   setAutoScroll: (v: boolean) => void;
+  setHeartId: (v: string | null) => void;
 
   // Actions — edit
   handleEditFileToggle: () => void;
@@ -152,6 +156,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   typeChoiceFile: null,
   abortController: null,
   autoScroll: true,
+  heartId: null,
 
   // ─── Setters ───
   setInput: (v) => set({ input: v }),
@@ -190,6 +195,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setLoading: (v) => set({ loading: v }),
   setSearching: (v) => set({ searching: v }),
   setAutoScroll: (v) => set({ autoScroll: v }),
+  setHeartId: (v) => set({ heartId: v }),
   setEditInstruction: (v) => set({ editInstruction: v }),
   setEditFile: (f) => set({ editFile: f }),
   setTypeChoiceFile: (f) => set({ typeChoiceFile: f }),
@@ -283,6 +289,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       messages: chat.messages,
       imageMode: false,
       parentImageId: null,
+      heartId: chat.heart_id ?? null,
     });
     // La lista puede venir de una carga anterior. Refrescarla permite ver el
     // avance de trabajos de imagen que siguieron corriendo en otro chat.
@@ -564,6 +571,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const formData = new FormData();
     formData.append("chatId", state.chatId);
     formData.append("message", visibleText);
+    // Se envía siempre (incluso vacío) para poder quitar el Heart de un chat.
+    formData.append("heartId", state.heartId ?? "");
     if (currentProjectId) formData.append("projectId", currentProjectId);
     if (filesContent) formData.append("filesContent", filesContent);
 
